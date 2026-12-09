@@ -1,0 +1,29 @@
+name: Workout notifications
+
+on:
+  schedule:
+    # Times are UTC. The script keeps only runs that land on 3:45 PM, 4:45 PM or 8:15 PM New York time,
+    # so these cover both winter (EST) and summer (EDT) time.
+    - cron: '45 19,20,21 * * *'
+    - cron: '15 0,1 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Send now, ignoring the time check'
+        type: boolean
+        default: true
+
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node scripts/send-push.mjs
+        env:
+          PUSH_SUB: ${{ secrets.PUSH_SUB }}
+          VAPID_PRIVATE_JWK: ${{ secrets.VAPID_PRIVATE_JWK }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}

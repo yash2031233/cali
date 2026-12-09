@@ -36,9 +36,22 @@ function load() {
   return defaults();
 }
 let S = load();
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Could not save: storage full?'); } };
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Could not save: storage full?'); } mirror(); };
+const VAPID_PUBLIC = 'BADX0_VQLnVx-_zIAhJdIvol-fJHThSbiUw2P_IoODUfP-GwerSNx1zgpAqYeaxtIf35hNscZSiwoRCVbtzfk3Q';
+const SECRETS_URL = 'https://github.com/yash2031233/cali/settings/secrets/actions/new';
 
-const ui = { tab: 'today', calMonth: null, calSel: null, summary: null, modal: null, progEx: 'pullup', val: 0, valKey: '', holdStart: null, restAlerted: false };
+/* ---------- IndexedDB mirror (the service worker reads it to write notifications) ---------- */
+function idb() {
+  return new Promise((res, rej) => { const r = indexedDB.open('cali', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+}
+async function kvSet(k, v) { try { const db = await idb(); db.transaction('kv', 'readwrite').objectStore('kv').put(v, k); } catch (e) { /* private mode */ } }
+function mirror() {
+  const last = S.workouts[S.workouts.length - 1];
+  const mainOf = (d) => { const it = buildPlan(d).find((x) => x.kind === 'main'); return it ? EX[it.ex].name : ''; };
+  kvSet('snap', { dates: [...new Set(S.workouts.map((w) => w.date))], lastDay: last?.day || null, lastDate: last?.date || null, override: S.nextDay, main: { pull: mainOf('pull'), push: mainOf('push') } });
+}
+
+const ui = { lastView: '', line: '', lineKey: '', push: null, tab: 'today', calMonth: null, calSel: null, summary: null, modal: null, progEx: 'pullup', val: 0, valKey: '', holdStart: null, restAlerted: false };
 
 /* ---------- derived data ---------- */
 function streaks() {
@@ -189,6 +202,16 @@ const IC = {
 const DOW_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const longDate = (d = new Date()) => `${DOW_LONG[d.getDay()]}, ${MONTHS[d.getMonth()]} ${d.getDate()}`;
 
+function todayLine(st, day, mainIt) {
+  if (!self.caliPick) return '';
+  const doneDay = st.doneToday ? (S.workouts[S.workouts.length - 1]?.day || day) : day;
+  const state = { streak: st.cur, best: st.best, total: st.total, doneToday: st.doneToday, missed: 0, day: DAYS[doneDay].name, next: DAYS[st.doneToday ? day : other(day)].name, main: mainIt ? EX[mainIt.ex].name : '' };
+  const now = new Date();
+  const cat = self.caliCategory(state, now.getHours() + now.getMinutes() / 60);
+  const key = `${dstr()}:${cat}:${st.cur}`;
+  if (ui.lineKey !== key) { ui.line = self.caliPick(cat, state, []).body; ui.lineKey = key; }
+  return ui.line;
+}
 function viewToday() {
   const st = streaks();
   const day = nextDayKey();
@@ -196,36 +219,52 @@ function viewToday() {
   const today = dstr();
   const week = [...Array(7)].map((_, i) => addDays(today, i - 6));
   const todays = S.workouts.filter((w) => w.date === today);
+  const mainIt = plan.find((x) => x.kind === 'main') || plan[0];
+  const weekDone = week.filter((d) => st.set.has(d)).length;
+  const C = 2 * Math.PI * 42;
   return `
-  <header class="page-head">
-    <div class="over">${longDate()}</div>
-    <h1>${st.doneToday ? 'Done for today' : DAYS[day].name}</h1>
-  </header>
-  <div class="stats">
-    <div><b class="${st.cur ? 'lit' : ''}">${st.cur}${IC.flame}</b><span>Day streak</span></div>
-    <div><b>${st.best}</b><span>Best streak</span></div>
-    <div><b>${st.total}</b><span>Workouts</span></div>
+  <section class="hero rise" style="--d:0">
+    <div id="stageSlot" class="stage-slot hero-stage" data-ex="${mainIt.ex}"></div>
+    <div class="hero-shade"></div>
+    <div class="hero-top"><span class="over">${longDate()}</span><span class="over">${weekDone}/7 this week</span></div>
+    <div class="hero-bottom">
+      <div>
+        <div class="over" style="color:#8aa6f5">${st.doneToday ? 'Completed today' : `Today · ${esc(EX[mainIt.ex].name)}`}</div>
+        <h1 class="display">${st.doneToday ? 'Done.' : esc(DAYS[day].name)}</h1>
+        ${st.doneToday ? `<div class="small muted">Next up: ${DAYS[day].name}, tomorrow at 4</div>` : ''}
+      </div>
+      <div class="sring" style="--c:${C}">
+        <svg viewBox="0 0 96 96"><circle class="t" cx="48" cy="48" r="42"/><circle class="p" cx="48" cy="48" r="42" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - weekDone / 7)}"/></svg>
+        <div class="c"><b data-count="${st.cur}">${st.cur}</b><span>Day streak</span></div>
+      </div>
+    </div>
+  </section>
+  ${ui.line !== null ? `<div class="orders rise" style="--d:1"><div class="over">Orders</div><p class="line" data-type>${esc(todayLine(st, day, mainIt))}</p></div>` : ''}
+  <div class="stats rise" style="--d:2">
+    <div><b data-count="${st.best}">${st.best}</b><span>Best streak</span></div>
+    <div><b data-count="${st.total}">${st.total}</b><span>Workouts</span></div>
+    <div><b data-count="${Object.values(S.levels).reduce((a, b) => a + b, 0)}">${Object.values(S.levels).reduce((a, b) => a + b, 0)}</b><span>Levels earned</span></div>
   </div>
-  <div class="week">
-    ${week.map((d) => `<div class="wd ${st.set.has(d) ? 'on' : ''} ${d === today ? 'today' : ''}"><span>${'SMTWTFS'[parseD(d).getDay()]}</span><i>${st.set.has(d) ? IC.check : ''}</i></div>`).join('')}
+  <div class="week rise" style="--d:3">
+    ${week.map((d, i) => `<div class="wd ${st.set.has(d) ? 'on' : ''} ${d === today ? 'today' : ''}" style="--d:${i}"><span>${'SMTWTFS'[parseD(d).getDay()]}</span><i>${st.set.has(d) ? IC.check : ''}</i></div>`).join('')}
   </div>
-  ${S.active ? `<button class="notice blue" data-a="resume"><span class="dot">${IC.play}</span><span class="grow"><b>Workout in progress</b><br><span class="small muted">${DAYS[S.active.day].name} · started ${fmtClock(Date.now() - S.active.start)} ago</span></span><span class="chev">${IC.chevR}</span></button>` : ''}
-  ${st.doneToday ? todays.map((w) => `<div class="notice"><span class="dot">${IC.check}</span><span class="grow"><b>${DAYS[w.day].name} complete</b><br><span class="small muted">${Math.round((w.end - w.start) / 60000)} min · ${w.entries.reduce((a, e) => a + e.sets.length, 0)} sets</span></span></div>`).join('') : ''}
+  ${S.active ? `<button class="notice blue rise" style="--d:4" data-a="resume"><span class="dot">${IC.play}</span><span class="grow"><b>Workout in progress</b><br><span class="small muted">${DAYS[S.active.day].name} · started ${fmtClock(Date.now() - S.active.start)} ago</span></span><span class="chev">${IC.chevR}</span></button>` : ''}
+  ${st.doneToday ? todays.map((w) => `<div class="notice rise" style="--d:4"><span class="dot">${IC.check}</span><span class="grow"><b>${DAYS[w.day].name} complete</b><br><span class="small muted">${Math.round((w.end - w.start) / 60000)} min · ${w.entries.reduce((a, e) => a + e.sets.length, 0)} sets</span></span></div>`).join('') : ''}
   <section class="sec">
-    <div class="sec-head">
+    <div class="sec-head rise" style="--d:4">
       <h3>${st.doneToday ? `Next · ${DAYS[day].name}` : 'Today’s session'}</h3>
       <button class="link" data-a="switchDay">${IC.swap}${DAYS[other(day)].name}</button>
     </div>
     <ul class="exlist">${plan.map((it, i) => exRow(it, i)).join('')}</ul>
     <p class="small muted" style="margin:12px 0 0">${plan.length} exercises · about 45 minutes</p>
-    ${S.active ? '' : `<button class="btn ${st.doneToday ? 'btn-secondary' : 'btn-primary'} mt2" data-a="start">${st.doneToday ? 'Train again' : 'Start workout'}</button>`}
+    ${S.active ? '' : `<button class="btn ${st.doneToday ? 'btn-secondary' : 'btn-primary shine'} mt2" data-a="start">${st.doneToday ? 'Train again' : 'Start workout'}</button>`}
   </section>`;
 }
 function exRow(it, i) {
   const e = EX[it.ex];
   const last = lastSets(it.ex);
   const tag = it.kind === 'warm' ? 'Warm-up' : it.kind === 'weak' ? 'Weak point' : it.track ? `Lv ${it.level + 1}` : '';
-  return `<li data-a="exinfo" data-ex="${it.ex}">
+  return `<li data-a="exinfo" data-ex="${it.ex}" style="--d:${i + 5}">
     <span class="idx">${i + 1}</span>
     <img class="thumb" data-thumb="${e.anim}" alt="">
     <div class="exmeta"><b>${esc(e.name)}</b><span>${targetText(it)}${last ? ` · last ${setsText(it.ex, last)}` : ''}</span></div>
@@ -274,7 +313,7 @@ function viewWorkout() {
       <div class="goal">${extra ? 'Goal reached · extra set' : `Set <b class="num">${setNo}</b> of ${it.sets}`} · goal <b>${goal}</b></div>
       ${last ? `<div class="small faint" style="margin-top:2px">Previous ${setsText(it.ex, last)}</div>` : ''}
       <div class="sets">${[...Array(n)].map((_, i) => logs[i] !== undefined
-        ? `<button class="set ${logs[i] >= it.target ? 'hit' : 'miss'}" data-a="delSet" data-i="${i}">${isHold ? fmtSecs(logs[i]) : logs[i]}</button>`
+        ? `<button class="set ${logs[i] >= it.target ? 'hit' : 'miss'} ${ui.just === `${A.idx}:${i}` ? 'just' : ''}" data-a="delSet" data-i="${i}">${isHold ? fmtSecs(logs[i]) : logs[i]}</button>`
         : `<span class="set ${i === logs.length ? 'next' : ''}">${i + 1}</span>`).join('')}</div>
       ${isHold ? `<button class="holdbtn ${ui.holdStart ? 'running' : ''}" data-a="holdToggle">${ui.holdStart ? IC.stop : IC.play}<span class="t" id="holdVal">${ui.holdStart ? fmtSecs(Math.floor((Date.now() - ui.holdStart) / 1000)) : 'Start timer'}</span></button>` : ''}
       <div class="stepper">
@@ -307,16 +346,16 @@ function viewSummary() {
   const bot = (S.settings.bot || '').replace(/^@/, '').trim();
   const fmtV = (ex, v) => (EX[ex].type === 'hold' ? fmtSecs(v) : v);
   return `<div class="summary">
-    <div class="ring-ic pop ${w.levelUps.length ? 'blue' : ''}">${w.levelUps.length ? IC.arrowUp : IC.check}</div>
+    <div class="done-ring ${w.levelUps.length ? 'blue' : ''}"><svg viewBox="0 0 96 96"><circle cx="48" cy="48" r="44" pathLength="1"/>${w.levelUps.length ? '<path pathLength="1" d="M48 66V30M34 44l14-14 14 14"/>' : '<path pathLength="1" d="M31 49.5l11 11 23-24"/>'}</svg></div>
     <h1>Workout complete</h1>
     <p class="muted">${st.cur}-day streak. Next session tomorrow at 4.</p>
     <div class="stats four">
-      <div><b>${mins}</b><span>Minutes</span></div>
-      <div><b>${sets}</b><span>Sets</span></div>
-      <div><b>${reps}</b><span>Reps</span></div>
-      <div><b>${holds}</b><span>Hold sec</span></div>
+      <div><b data-count="${mins}">${mins}</b><span>Minutes</span></div>
+      <div><b data-count="${sets}">${sets}</b><span>Sets</span></div>
+      <div><b data-count="${reps}">${reps}</b><span>Reps</span></div>
+      <div><b data-count="${holds}">${holds}</b><span>Hold sec</span></div>
     </div>
-    ${w.levelUps.length || w.prs.length ? `<div class="list">
+    ${w.levelUps.length || w.prs.length ? `<div class="list rise" style="--d:3">
       ${w.levelUps.map((l) => `<div class="row"><span class="k"><i></i>${esc(TRACKS[l.track].name)} level ${l.to + 1}</span><span class="v">${esc(EX[TRACKS[l.track].levels[l.to].ex].short || EX[TRACKS[l.track].levels[l.to].ex].name)} ${targetText(TRACKS[l.track].levels[l.to])}</span></div>`).join('')}
       ${w.prs.map((p) => `<div class="row"><span class="k"><i style="background:var(--text)"></i>Record · ${esc(EX[p.ex].name)}</span><span class="v">${fmtV(p.ex, p.value)} <span class="faint">was ${fmtV(p.ex, p.prev)}</span></span></div>`).join('')}
     </div>` : ''}
@@ -343,7 +382,7 @@ function viewCalendar() {
     const ds = `${y}-${pad(m + 1)}-${pad(d)}`;
     const on = !!byDate[ds];
     const missed = !on && ds < today && ds >= firstDay;
-    cells += `<button class="cell ${on ? 'on' : ''} ${ds === today ? 'today' : ''} ${ds > today ? 'future' : ''} ${missed ? 'missed' : ''} ${ui.calSel === ds ? 'sel' : ''}" data-a="calDay" data-d="${ds}">${d}</button>`;
+    cells += `<button class="cell ${on ? 'on' : ''} ${ds === today ? 'today' : ''} ${ds > today ? 'future' : ''} ${missed ? 'missed' : ''} ${ui.calSel === ds ? 'sel' : ''}" data-a="calDay" data-d="${ds}" style="--d:${d}">${d}</button>`;
   }
   const sel = ui.calSel && byDate[ui.calSel];
   const recent = S.workouts.slice(-15).reverse();
@@ -406,17 +445,17 @@ function skillTree(group) {
   tracks.forEach(([k, t], i) => {
     const x = colW * (i + 0.5);
     const lv = S.levels[k];
-    edges += `<path class="e done" d="M${rx} ${rootY + 17} C ${rx} ${rootY + 48}, ${x} ${headY - 52}, ${x} ${headY - 13}"/>`;
+    edges += `<path class="e done drawn" pathLength="1" style="--d:0" d="M${rx} ${rootY + 17} C ${rx} ${rootY + 48}, ${x} ${headY - 52}, ${x} ${headY - 13}"/>`;
     text += `<text class="th" x="${x}" y="${headY}">${esc(t.short.toUpperCase())}</text>`;
-    edges += `<line class="e ${lv > 0 ? 'done' : 'cur'}" x1="${x}" y1="${headY + 9}" x2="${x}" y2="${y0 - r - 3}"/>`;
+    edges += `<line class="e ${lv > 0 ? 'done' : 'cur'} drawn" pathLength="1" style="--d:1" x1="${x}" y1="${headY + 9}" x2="${x}" y2="${y0 - r - 3}"/>`;
     t.levels.forEach((L, j) => {
       const y = y0 + j * gap;
       const state = j < lv ? 'done' : j === lv ? 'cur' : 'lock';
-      if (j > 0) edges += `<line class="e ${j < lv ? 'done' : j === lv ? 'cur' : 'lock'}" x1="${x}" y1="${y - gap + r + 34}" x2="${x}" y2="${y - r - 3}"/>`;
+      if (j > 0) edges += `<line class="e ${j < lv ? 'done drawn' : j === lv ? 'cur drawn' : 'lock'}" ${j <= lv ? 'pathLength="1"' : ''} style="--d:${j + 1}" x1="${x}" y1="${y - gap + r + 34}" x2="${x}" y2="${y - r - 3}"/>`;
       const inner = state === 'done'
         ? `<path class="ck" d="M${x - 5} ${y + 0.5} l3.5 3.5 l6.5 -7"/>`
         : `<text class="lv" x="${x}" y="${y + 0.5}">${j + 1}</text>`;
-      nodes += `<g class="n ${state}" data-a="node" data-track="${k}" data-lv="${j}">
+      nodes += `<g class="n ${state}" style="--d:${j + 1}" data-a="node" data-track="${k}" data-lv="${j}">
         <rect x="${x - colW / 2 + 4}" y="${y - r - 4}" width="${colW - 8}" height="${gap - 8}" fill="transparent"/>
         ${state === 'cur' ? `<circle class="halo" cx="${x}" cy="${y}" r="${r + 4}"/>` : ''}
         <circle class="b" cx="${x}" cy="${y}" r="${r}"/>${inner}
@@ -425,7 +464,7 @@ function skillTree(group) {
           : `<text class="tg big" x="${x}" y="${y + r + 18}">${targetText(L).replace(' (5s down)', '')}</text>`}</g>`;
     });
   });
-  const root = `<g class="root"><circle cx="${rx}" cy="${rootY}" r="17"/><text x="${rx}" y="${rootY + 0.5}">${group.toUpperCase()}</text></g>`;
+  const root = `<g class="root" style="--d:0"><circle cx="${rx}" cy="${rootY}" r="17"/><text x="${rx}" y="${rootY + 0.5}">${group.toUpperCase()}</text></g>`;
   return `<svg viewBox="0 0 ${W} ${H}" class="tree">${edges}${root}${nodes}${text}</svg>`;
 }
 
@@ -464,6 +503,37 @@ function viewProgress() {
   </section>`;
 }
 
+function notifSection() {
+  const P = ui.push || {};
+  const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  let status, body = '';
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    status = ios && !standalone ? 'Add the app to your Home Screen first, then open it from there.' : 'This browser can’t receive push notifications.';
+  } else if (Notification.permission === 'denied') {
+    status = 'Notifications are blocked. Allow them in your phone settings for this app.';
+  } else if (P.sub) {
+    status = 'On for this phone.';
+    body = `<ol class="steps">
+      <li>Tap <b>Copy setup code</b>.</li>
+      <li>Open GitHub secrets, name it <b>PUSH_SUB</b>, paste the code, save.</li>
+      <li>Done. You’ll get hit at 3:45, 4:45 and 8:15 PM.</li></ol>
+      <button class="btn btn-primary" data-a="copySub">Copy setup code</button>
+      <a class="btn btn-secondary mt" href="${SECRETS_URL}" target="_blank" rel="noopener">Open GitHub secrets</a>
+      <button class="btn btn-secondary mt" data-a="testPush">Send a test notification</button>`;
+  } else {
+    status = 'Off. Turn on to get daily tough-love reminders.';
+    body = `<button class="btn btn-blue" data-a="enablePush">Turn on notifications</button>`;
+  }
+  return `<div class="group"><div class="row"><span>Status<small>${status}</small></span><span class="pill-dot ${P.sub ? 'on' : ''}"></span></div></div><div class="mt">${body}</div>`;
+}
+async function refreshPush() {
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    const sub = reg && await reg.pushManager?.getSubscription();
+    ui.push = { sub: sub ? JSON.stringify(sub) : null };
+  } catch (e) { ui.push = { sub: null }; }
+}
 function viewSettings() {
   const s = S.settings;
   const sw = (k) => `<label class="switch"><input type="checkbox" data-set="${k}" ${s[k] ? 'checked' : ''}><i></i></label>`;
@@ -472,6 +542,7 @@ function viewSettings() {
   <section><div class="sec-head"><h3>Cortex</h3></div>
     <div class="group"><div class="row"><span>Telegram bot<small>Receives your workout summary</small></span><input data-set="bot" value="${esc(s.bot)}" autocapitalize="off" autocorrect="off" spellcheck="false"></div></div>
   </section>
+  <section class="sec"><div class="sec-head"><h3>Notifications</h3></div>${notifSection()}</section>
   <section class="sec"><div class="sec-head"><h3>Rest timer · seconds</h3></div>
     <div class="group">${numRow('restMain', 'Main lifts')}${numRow('restAcc', 'Accessories')}${numRow('restWarm', 'Warm-up')}
       <div class="row"><span>Sound when rest ends</span>${sw('sound')}</div>
@@ -531,18 +602,84 @@ function viewModal() {
 }
 
 const NAV = [['today', IC.home, 'Today'], ['calendar', IC.cal, 'Calendar'], ['progress', IC.chart, 'Progress'], ['settings', IC.sliders, 'Settings']];
+function countUp(el) {
+  const to = Number(el.dataset.count);
+  if (!to) return;
+  const t0 = performance.now(), dur = 700 + Math.min(600, to * 20);
+  const step = (now) => { const u = Math.min(1, (now - t0) / dur); el.textContent = Math.round(to * (1 - Math.pow(1 - u, 3))); if (u < 1) requestAnimationFrame(step); };
+  el.textContent = '0';
+  requestAnimationFrame(step);
+}
+function typeIn(el) {
+  const text = el.textContent;
+  el.textContent = '';
+  const caret = document.createElement('span'); caret.className = 'caret';
+  const span = document.createElement('span');
+  el.append(span, caret);
+  let i = 0;
+  const tick = () => { span.textContent = text.slice(0, ++i); if (i < text.length) setTimeout(tick, 16 + Math.random() * 22); else setTimeout(() => caret.remove(), 1600); };
+  setTimeout(tick, 350);
+}
 function render() {
   const app = $('#app');
-  let html;
+  let html, viewKey;
   let showNav = true;
-  if (S.active && ui.tab === 'workout') { html = viewWorkout(); showNav = false; }
-  else if (ui.summary) { html = viewSummary(); showNav = false; }
-  else html = { today: viewToday, calendar: viewCalendar, progress: viewProgress, settings: viewSettings }[ui.tab === 'workout' ? 'today' : ui.tab]();
-  app.innerHTML = `<main class="${showNav ? '' : 'full'}">${html}</main>${showNav ? `<nav class="tabs">${NAV.map(([k, ic, l]) => `<button class="${ui.tab === k ? 'on' : ''}" data-a="tab" data-t="${k}">${ic}${l}</button>`).join('')}</nav>` : ''}`;
+  if (S.active && ui.tab === 'workout') { html = viewWorkout(); showNav = false; viewKey = `workout:${S.active.idx}`; }
+  else if (ui.summary) { html = viewSummary(); showNav = false; viewKey = 'summary'; }
+  else {
+    const t = ui.tab === 'workout' ? 'today' : ui.tab;
+    html = { today: viewToday, calendar: viewCalendar, progress: viewProgress, settings: viewSettings }[t]();
+    viewKey = t === 'progress' ? `progress:${ui.treeGroup || 'Pull'}` : t;
+  }
+  const animate = viewKey !== ui.lastView;
+  ui.lastView = viewKey;
+  app.innerHTML = `<main class="${showNav ? '' : 'full'} ${animate ? 'anim' : ''}">${html}</main>`;
+  let nav = $('#nav');
+  if (!nav) {
+    nav = document.createElement('nav');
+    nav.id = 'nav'; nav.className = 'tabs';
+    nav.innerHTML = `<span class="ind"></span>${NAV.map(([k, ic, l]) => `<button data-a="tab" data-t="${k}">${ic}${l}</button>`).join('')}`;
+    document.body.appendChild(nav);
+  }
+  nav.hidden = !showNav;
+  const idx = Math.max(0, NAV.findIndex(([k]) => k === ui.tab));
+  nav.style.setProperty('--i', idx);
+  nav.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.t === ui.tab));
   $('#modal').innerHTML = viewModal();
   renderRest();
   attachStage();
   fillThumbs();
+  if (animate) {
+    app.querySelectorAll('[data-count]').forEach(countUp);
+    app.querySelectorAll('[data-type]').forEach(typeIn);
+  }
+  ui.just = null;
+}
+
+// Celebration burst (white + blue particles)
+function burst(big = false) {
+  const cv = document.createElement('canvas');
+  cv.className = 'burst';
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  cv.width = innerWidth * dpr; cv.height = innerHeight * dpr;
+  document.body.appendChild(cv);
+  const g = cv.getContext('2d'); g.scale(dpr, dpr);
+  const cols = ['#ffffff', '#ffffff', '#3563e9', '#8aa6f5', '#9a9aa0'];
+  const P = [...Array(big ? 160 : 90)].map(() => {
+    const a = Math.random() * Math.PI * 2, v = 4 + Math.random() * (big ? 11 : 8);
+    return { x: innerWidth / 2, y: innerHeight * 0.22, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 4, s: 2 + Math.random() * 4, r: Math.random() * 6, vr: (Math.random() - 0.5) * 0.4, c: cols[(Math.random() * cols.length) | 0], life: 1 };
+  });
+  const t0 = performance.now();
+  const step = (now) => {
+    const t = (now - t0) / 1000;
+    g.clearRect(0, 0, innerWidth, innerHeight);
+    P.forEach((p) => {
+      p.vy += 0.28; p.vx *= 0.985; p.x += p.vx; p.y += p.vy; p.r += p.vr;
+      g.save(); g.globalAlpha = Math.max(0, 1 - t / 2.2); g.translate(p.x, p.y); g.rotate(p.r); g.fillStyle = p.c; g.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2); g.restore();
+    });
+    if (t < 2.3) requestAnimationFrame(step); else cv.remove();
+  };
+  requestAnimationFrame(step);
 }
 
 /* ---------- rest overlay ---------- */
@@ -569,6 +706,7 @@ function renderRest() {
   const nextIt = A.items[A.idx];
   el.querySelector('.prog').setAttribute('stroke-dashoffset', C * (1 - frac));
   el.querySelector('.rest-time').textContent = fmtClock(left + 999);
+  el.querySelector('.rest-time').classList.toggle('final', left <= 3500);
   el.querySelector('.rest-next').textContent = nextIt ? `Next: ${EX[nextIt.ex].name}, set ${A.logs[A.idx].length + 1}` : 'Last set done';
 }
 
@@ -618,6 +756,7 @@ function finishWorkout() {
   ui.summary = w.id; ui.tab = 'today';
   beep(2, 1046); buzz([120, 80, 120, 80, 300]);
   render();
+  setTimeout(() => burst(levelUps.length > 0), 250);
   window.scrollTo(0, 0);
 }
 function logSet() {
@@ -626,6 +765,7 @@ function logSet() {
   const v = Math.max(0, Math.round(Number(ui.val) || 0));
   if (ui.holdStart) ui.holdStart = null;
   A.logs[A.idx].push(v);
+  ui.just = `${A.idx}:${A.logs[A.idx].length - 1}`;
   const doneNow = A.logs[A.idx].length === it.sets;
   const rest = restFor(it);
   if (doneNow) { A.idx++; ui.valKey = ''; }
@@ -638,17 +778,39 @@ function logSet() {
   if (doneNow) window.scrollTo(0, 0);
 }
 
+function bump() { const el = $('#valNum'); if (!el) return; el.textContent = ui.val; el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
 const actions = {
-  tab: (t) => { ui.tab = t.dataset.t; ui.calSel = null; render(); window.scrollTo(0, 0); },
+  tab: async (t) => { ui.tab = t.dataset.t; ui.calSel = null; if (ui.tab === 'settings') await refreshPush(); render(); window.scrollTo(0, 0); },
   start: startWorkout,
   resume: () => { unlockAudio(); ui.tab = 'workout'; keepAwake(true); render(); },
   switchDay: () => { S.nextDay = other(nextDayKey()); save(); render(); },
   exinfo: (t) => { ui.modal = { type: 'ex', ex: t.dataset.ex }; render(); },
+  enablePush: async () => {
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') { toast('Notifications not allowed'); render(); return; }
+      const reg = await navigator.serviceWorker.ready;
+      const key = Uint8Array.from(atob(VAPID_PUBLIC.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      ui.push = { sub: JSON.stringify(sub) };
+      mirror(); toast('Notifications on'); render();
+    } catch (e) { console.warn(e); toast('Could not turn on notifications'); }
+  },
+  copySub: async () => {
+    try { await navigator.clipboard.writeText(ui.push.sub); toast('Setup code copied'); }
+    catch (e) { prompt('Copy this setup code:', ui.push.sub); }
+  },
+  testPush: async () => {
+    mirror();
+    const reg = await navigator.serviceWorker.ready;
+    (reg.active || navigator.serviceWorker.controller)?.postMessage('test-notify');
+    toast('Test sent');
+  },
   node: (t) => { ui.modal = { type: 'node', track: t.dataset.track, lv: Number(t.dataset.lv) }; render(); },
   treeGroup: (t) => { ui.treeGroup = t.dataset.g; render(); },
   closeModal: () => { ui.modal = null; render(); },
-  minus: () => { const st = EX[S.active.items[S.active.idx].ex].type === 'hold' ? 5 : 1; ui.val = Math.max(0, Number(ui.val) - st); $('#valNum').textContent = ui.val; },
-  plus: () => { const st = EX[S.active.items[S.active.idx].ex].type === 'hold' ? 5 : 1; ui.val = Number(ui.val) + st; $('#valNum').textContent = ui.val; },
+  minus: () => { const st = EX[S.active.items[S.active.idx].ex].type === 'hold' ? 5 : 1; ui.val = Math.max(0, Number(ui.val) - st); bump(); },
+  plus: () => { const st = EX[S.active.items[S.active.idx].ex].type === 'hold' ? 5 : 1; ui.val = Number(ui.val) + st; bump(); },
   holdToggle: () => {
     unlockAudio();
     if (ui.holdStart) { ui.val = Math.floor((Date.now() - ui.holdStart) / 1000); ui.holdStart = null; }
@@ -755,6 +917,7 @@ setInterval(() => {
 /* ---------- boot ---------- */
 if (S.active) ui.tab = 'workout';
 render();
+mirror();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
