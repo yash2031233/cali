@@ -1,6 +1,6 @@
 // Offline cache + push notifications.
 // Bump VERSION when files change so phones pick up the update.
-const VERSION = 'cali-v5';
+const VERSION = 'cali-v6';
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'js/app.js', 'js/data.js', 'js/figure.js', 'js/messages.js', 'js/three.module.min.js', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 importScripts('js/messages.js');
 

@@ -25,18 +25,22 @@ function defaults() {
     nextDay: null,
   };
 }
+let loadFailed = false;
 function load() {
+  const raw = localStorage.getItem(KEY);
   try {
-    const s = JSON.parse(localStorage.getItem(KEY));
+    const s = JSON.parse(raw);
     if (s && s.v === 1) {
       const d = defaults();
       return { ...d, ...s, levels: { ...d.levels, ...s.levels }, settings: { ...d.settings, ...s.settings } };
     }
   } catch (e) { /* fall through */ }
+  // Never throw away data we couldn't read: keep a copy and refuse to overwrite it.
+  if (raw) { loadFailed = true; try { localStorage.setItem(`${KEY}.unreadable.${Date.now()}`, raw); } catch (e) { /* ignore */ } }
   return defaults();
 }
 let S = load();
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Could not save: storage full?'); } mirror(); };
+const save = () => { if (loadFailed) { toast('Saved data could not be read. Nothing was overwritten.'); return; } try { localStorage.setItem(KEY, JSON.stringify(S)); localStorage.setItem(`${KEY}.bak`, localStorage.getItem(KEY)); } catch (e) { toast('Could not save: storage full?'); } mirror(); };
 const VAPID_PUBLIC = 'BADX0_VQLnVx-_zIAhJdIvol-fJHThSbiUw2P_IoODUfP-GwerSNx1zgpAqYeaxtIf35hNscZSiwoRCVbtzfk3Q';
 const SECRETS_URL = 'https://github.com/yash2031233/cali/settings/secrets/actions/new';
 
@@ -51,7 +55,7 @@ function mirror() {
   kvSet('snap', { dates: [...new Set(S.workouts.map((w) => w.date))], lastDay: last?.day || null, lastDate: last?.date || null, override: S.nextDay, main: { pull: mainOf('pull'), push: mainOf('push') } });
 }
 
-const ui = { lastView: '', line: '', lineKey: '', push: null, tab: 'today', calMonth: null, calSel: null, summary: null, modal: null, progEx: 'pullup', val: 0, valKey: '', holdStart: null, restAlerted: false };
+const ui = { checkin: null, feel: {}, lastView: '', line: '', lineKey: '', push: null, tab: 'today', calMonth: null, calSel: null, summary: null, modal: null, progEx: 'pullup', val: 0, valKey: '', holdStart: null, restAlerted: false };
 
 /* ---------- derived data ---------- */
 function streaks() {
@@ -331,6 +335,69 @@ function viewWorkout() {
     </div></div>`;
 }
 
+/* ---------- post-workout check-in ---------- */
+const FEEL = [
+  null,
+  { k: 'Too hard', d: 'Form broke down' },
+  { k: 'Hard', d: 'Grinding the last reps' },
+  { k: 'Good', d: 'Tough but clean' },
+  { k: 'Easy', d: 'Had reps left' },
+];
+const NEED = 3; // readiness points to level up: Good = 1, Easy = 2 (so 2–3 sessions)
+const hitAll = (e) => e.sets.filter((v) => v >= e.target).length >= e.planned;
+function readiness(track, level) {
+  let pts = 0;
+  for (let i = S.workouts.length - 1; i >= 0; i--) {
+    const e = S.workouts[i].entries.find((x) => x.track === track && x.level === level && x.feel);
+    if (!e) continue;
+    if (!hitAll(e) || e.feel < 3) break;
+    pts += e.feel === 4 ? 2 : 1;
+  }
+  return pts;
+}
+const checkItems = (w) => w.entries.map((e, i) => ({ e, i })).filter(({ e }) => e.track && e.kind !== 'weak' && e.level === S.levels[e.track]);
+function viewCheckin() {
+  const w = S.workouts.find((x) => x.id === ui.checkin);
+  if (!w) { ui.checkin = null; S.pendingCheckin = null; save(); return viewToday(); }
+  const items = checkItems(w);
+  const ready = items.every(({ i }) => ui.feel[i]);
+  return `<div class="checkin">
+    <header class="page-head rise"><div class="over">Workout saved · check-in</div><h1>How did it feel?</h1></header>
+    <p class="muted rise" style="--d:1;margin:8px 0 18px">Be honest. You level up after <b>2–3 strong sessions</b> in a row, not one lucky day.</p>
+    ${items.map(({ e, i }, n) => {
+      const ex = EX[e.ex];
+      const hit = hitAll(e);
+      return `<section class="ck rise" style="--d:${n + 2}">
+        <div class="ck-head"><img class="thumb" data-thumb="${ex.anim}" alt=""><div class="exmeta"><b>${esc(ex.name)}</b><span>Lv ${e.level + 1} · goal ${targetText({ ex: e.ex, sets: e.planned, target: e.target })}</span></div></div>
+        <div class="ck-did ${hit ? 'hit' : ''}">${hit ? IC.check : ''}You did ${setsText(e.ex, e.sets)}${hit ? '' : ' · goal not hit yet'}</div>
+        <div class="feel">${[1, 2, 3, 4].map((f) => `<button class="${ui.feel[i] === f ? 'on' : ''}" data-a="feel" data-i="${i}" data-f="${f}"><b>${FEEL[f].k}</b><small>${FEEL[f].d}</small></button>`).join('')}</div>
+      </section>`;
+    }).join('')}
+    <button class="btn btn-primary mt2" data-a="saveCheckin" ${ready ? '' : 'disabled'}>${ready ? 'Save check-in' : `Answer ${items.filter(({ i }) => !ui.feel[i]).length} more`}</button>
+  </div>`;
+}
+function applyCheckin() {
+  const w = S.workouts.find((x) => x.id === ui.checkin);
+  if (!w) return;
+  const levelUps = [], checks = [];
+  checkItems(w).forEach(({ e, i }) => {
+    e.feel = ui.feel[i];
+    const pts = readiness(e.track, e.level);
+    const max = TRACKS[e.track].levels.length - 1;
+    const up = pts >= NEED && S.levels[e.track] < max;
+    if (up) { S.levels[e.track]++; levelUps.push({ track: e.track, to: S.levels[e.track] }); }
+    checks.push({ track: e.track, ex: e.ex, feel: e.feel, hit: hitAll(e), pts: Math.min(pts, NEED), up });
+  });
+  w.levelUps = levelUps; w.checks = checks; w.checkin = 'done';
+  S.pendingCheckin = null;
+  save();
+  ui.checkin = null; ui.feel = {}; ui.summary = w.id;
+  beep(2, 1046); buzz([120, 80, 120, 80, 300]);
+  render();
+  setTimeout(() => burst(levelUps.length > 0), 250);
+  window.scrollTo(0, 0);
+}
+
 function viewSummary() {
   const w = S.workouts.find((x) => x.id === ui.summary);
   if (!w) { ui.summary = null; return viewToday(); }
@@ -355,6 +422,7 @@ function viewSummary() {
       <div><b data-count="${reps}">${reps}</b><span>Reps</span></div>
       <div><b data-count="${holds}">${holds}</b><span>Hold sec</span></div>
     </div>
+    ${(w.checks || []).filter((c) => !c.up).length ? `<div class="list rise" style="--d:3">${w.checks.filter((c) => !c.up).map((c) => `<div class="row"><span class="k"><i style="background:var(--faint)"></i>${esc(EX[c.ex].name)} · ${FEEL[c.feel].k}</span><span class="v"><span class="pips">${[...Array(NEED)].map((_, j) => `<i class="${j < c.pts ? 'on' : ''}"></i>`).join('')}</span>${c.pts ? `${c.pts}/${NEED} to level up` : c.hit ? 'Not ready yet' : 'Hit the goal first'}</span></div>`).join('')}</div>` : ''}
     ${w.levelUps.length || w.prs.length ? `<div class="list rise" style="--d:3">
       ${w.levelUps.map((l) => `<div class="row"><span class="k"><i></i>${esc(TRACKS[l.track].name)} level ${l.to + 1}</span><span class="v">${esc(EX[TRACKS[l.track].levels[l.to].ex].short || EX[TRACKS[l.track].levels[l.to].ex].name)} ${targetText(TRACKS[l.track].levels[l.to])}</span></div>`).join('')}
       ${w.prs.map((p) => `<div class="row"><span class="k"><i style="background:var(--text)"></i>Record · ${esc(EX[p.ex].name)}</span><span class="v">${fmtV(p.ex, p.value)} <span class="faint">was ${fmtV(p.ex, p.prev)}</span></span></div>`).join('')}
@@ -485,7 +553,7 @@ function viewProgress() {
     <div class="sec-head"><h3>Skill tree</h3><span class="small muted num">${done} of ${total} completed</span></div>
     <div class="seg">${['Pull', 'Push', 'Core'].map((x) => `<button class="${x === g ? 'on' : ''}" data-a="treeGroup" data-g="${x}">${x}</button>`).join('')}</div>
     <div class="tree-wrap">${skillTree(g)}</div>
-    <p class="small muted center" style="margin:4px 0 0">Hit the goal on every set to unlock the next level. Tap a skill for details.</p>
+    <p class="small muted center" style="margin:4px 0 0">Hit every set and rate it Good or Easy for 2–3 sessions in a row to level up. Tap a skill for details.</p>
   </section>
   <section class="sec">
     <div class="sec-head"><h3>Max-rep tests</h3><span class="small ${due <= 0 ? '' : 'muted'}" style="${due <= 0 ? 'color:#7d9cf5;font-weight:600' : ''}">${due <= 0 ? 'Test due' : `Next in ${due} days`}</span></div>
@@ -625,6 +693,7 @@ function render() {
   let html, viewKey;
   let showNav = true;
   if (S.active && ui.tab === 'workout') { html = viewWorkout(); showNav = false; viewKey = `workout:${S.active.idx}`; }
+  else if (ui.checkin) { html = viewCheckin(); showNav = false; viewKey = 'checkin'; }
   else if (ui.summary) { html = viewSummary(); showNav = false; viewKey = 'summary'; }
   else {
     const t = ui.tab === 'workout' ? 'today' : ui.tab;
@@ -730,14 +799,6 @@ function finishWorkout() {
   const prevWorkouts = [...S.workouts];
   const entries = A.items.map((it, i) => ({ ex: it.ex, kind: it.kind, track: it.track || null, level: it.level ?? null, target: it.target, planned: it.sets, sets: A.logs[i] })).filter((e) => e.sets.length);
   const levelUps = [];
-  entries.forEach((e) => {
-    if (!e.track || e.level !== S.levels[e.track]) return;
-    const hit = e.sets.filter((v) => v >= e.target).length >= e.planned;
-    if (hit && S.levels[e.track] < TRACKS[e.track].levels.length - 1) {
-      S.levels[e.track]++;
-      levelUps.push({ track: e.track, to: S.levels[e.track] });
-    }
-  });
   const prs = [];
   const seen = new Set();
   entries.forEach((e) => {
@@ -753,10 +814,12 @@ function finishWorkout() {
   S.active = null; S.nextDay = null;
   save();
   keepAwake(false);
-  ui.summary = w.id; ui.tab = 'today';
+  ui.tab = 'today';
+  if (checkItems(w).length) { S.pendingCheckin = w.id; save(); ui.checkin = w.id; ui.feel = {}; render(); window.scrollTo(0, 0); return; }
+  ui.summary = w.id;
   beep(2, 1046); buzz([120, 80, 120, 80, 300]);
   render();
-  setTimeout(() => burst(levelUps.length > 0), 250);
+  setTimeout(() => burst(false), 250);
   window.scrollTo(0, 0);
 }
 function logSet() {
@@ -832,6 +895,8 @@ const actions = {
   },
   restSkip: () => { S.active.restEnd = null; save(); render(); },
   restAdd: () => { S.active.restEnd += 15000; S.active.restTotal += 15; save(); renderRest(); },
+  feel: (t) => { ui.feel[t.dataset.i] = Number(t.dataset.f); const y = window.scrollY; ui.lastView = 'checkin'; render(); window.scrollTo(0, y); },
+  saveCheckin: applyCheckin,
   closeSummary: () => { ui.summary = null; render(); },
   copyCortex: () => { try { navigator.clipboard && navigator.clipboard.writeText(ui.cortexMsg || ''); } catch (e) { /* ignore */ } },
   calPrev: () => { let [y, m] = ui.calMonth; m--; if (m < 0) { m = 11; y--; } ui.calMonth = [y, m]; render(); },
@@ -858,7 +923,7 @@ const actions = {
   reset: () => {
     if (!confirm('Erase ALL workouts, tests and levels on this phone? This cannot be undone.')) return;
     if (!confirm('Really erase everything?')) return;
-    S = defaults(); save(); ui.summary = null; render(); toast('All data erased');
+    S = defaults(); loadFailed = false; save(); ui.summary = null; ui.checkin = null; render(); toast('All data erased');
   },
 };
 
@@ -885,6 +950,7 @@ document.addEventListener('change', async (e) => {
       if (!confirm(`Replace your data with this backup (${obj.workouts.length} workouts)?`)) return;
       const d = defaults();
       S = { ...d, ...obj, levels: { ...d.levels, ...obj.levels }, settings: { ...d.settings, ...obj.settings } };
+      loadFailed = false;
       save(); render(); toast('Backup imported');
     } catch (err) { toast('That file is not a valid backup'); }
   }
@@ -916,6 +982,8 @@ setInterval(() => {
 
 /* ---------- boot ---------- */
 if (S.active) ui.tab = 'workout';
+else if (S.pendingCheckin) ui.checkin = S.pendingCheckin;
+if (loadFailed) setTimeout(() => toast('Saved data could not be read. A copy was kept.'), 500);
 render();
 mirror();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
