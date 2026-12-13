@@ -223,10 +223,10 @@ function loop(a, b, hold = 0.1) { return [[0, a], [0.5 - hold, b], [0.5 + hold, 
 
 // --- hanging ---
 const HANG = { sh: [0, 1.82, 0], spine: 92, hands: hz(0.02, 2.35, 0.3), armPole: [0.2, -1, 0.5], legFK: [-95, 20] };
-const PU_TOP = { ...HANG, sh: [-0.07, 2.21, 0], spine: 102, head: -6, armPole: [0.3, -1, 0.9], legFK: [-100, 35] };
+const PU_TOP = { ...HANG, sh: [-0.12, 2.29, 0], spine: 102, head: -6, armPole: [0.3, -1, 0.9], legFK: [-100, 35] };
 def('pullup', ['bar'], 2.8, loop(HANG, PU_TOP));
 const CH = { ...HANG, hands: hz(0.02, 2.35, 0.17), armPole: [1, -1, 0.3] };
-def('chinup', ['bar'], 2.8, loop(CH, { ...CH, sh: [-0.05, 2.21, 0], spine: 100, legFK: [-100, 35] }));
+def('chinup', ['bar'], 2.8, loop(CH, { ...CH, sh: [-0.11, 2.29, 0], spine: 100, legFK: [-100, 35] }));
 def('pullneg', ['bar'], 6, [[0, PU_TOP], [0.12, PU_TOP], [0.84, HANG], [0.92, HANG], [1, PU_TOP]], { thumbT: 0.3 });
 def('scappull', ['bar'], 2.2, loop(HANG, { ...HANG, sh: [0, 1.88, 0], spine: 95 }), { thumbT: 0.5 });
 def('deadhang', ['bar'], 4, loop(HANG, { ...HANG, spine: 94, legFK: [-93, 14] }, 0.05));
@@ -441,3 +441,23 @@ export function thumb(key, px = 160) {
   return cache[key];
 }
 
+
+// Side-on looping render to a canvas: a stand-in camera feed for testing the camera coach.
+export function feed(key, { w = 640, h = 480, az = Math.PI / 2, speed = 1 } = {}) {
+  const r = makeRenderer({ preserveDrawingBuffer: true });
+  r.setPixelRatio(1);
+  r.setSize(w, h, false);
+  const world = makeWorld();
+  world.setAnim(key);
+  let raf = 0;
+  const t0 = performance.now();
+  const frame = (now) => {
+    raf = requestAnimationFrame(frame);
+    const anim = world.anim;
+    world.poseAt(((((now - t0) / 1000) * speed) % anim.dur) / anim.dur);
+    world.placeCamera(w / h, az);
+    r.render(world.scene, world.camera);
+  };
+  raf = requestAnimationFrame(frame);
+  return { canvas: r.domElement, dur: world.anim.dur / speed, stop() { cancelAnimationFrame(raf); r.dispose(); } };
+}

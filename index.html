@@ -354,6 +354,32 @@ button:active,.exlist li:active{transform:scale(.97)}
 .pips{display:inline-flex;gap:3px;margin-right:8px;vertical-align:middle}
 .pips i{width:12px;height:4px;border-radius:2px;background:var(--line2)}
 .pips i.on{background:var(--blue)}
+/* ===== camera coach ===== */
+#coach{position:fixed;inset:0;z-index:70;background:#000;display:flex;flex-direction:column;animation:fadeIn .25s both}
+#coach .cv-wrap{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;overflow:hidden}
+#coach video,#coach canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#coach.mirror .cv-wrap{transform:scaleX(-1)}
+#coach::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,rgba(0,0,0,.65),transparent 22%,transparent 55%,rgba(0,0,0,.85));transition:box-shadow .3s}
+#coach.holding::after{box-shadow:inset 0 0 0 4px var(--blue)}
+#coach>*:not(.cv-wrap){position:relative;z-index:2}
+.co-top{display:flex;align-items:center;justify-content:space-between;padding:calc(var(--safe-t) + 12px) 14px 0}
+.co-top .icon-btn{background:rgba(0,0,0,.45);backdrop-filter:blur(8px)}
+.co-title{text-align:center}
+.co-title b{display:block;font-size:16px}
+.co-title small{color:var(--muted);font-size:12px}
+.co-status{margin:14px auto 0;max-width:82%;text-align:center;font-size:14px;font-weight:600;background:rgba(0,0,0,.55);backdrop-filter:blur(8px);padding:8px 14px;border-radius:999px}
+.co-status[hidden]{display:none}
+.co-count{margin-top:auto;text-align:center;text-shadow:0 4px 30px rgba(0,0,0,.7)}
+.co-count b{display:block;font-size:132px;font-weight:800;letter-spacing:-.06em;line-height:.9;font-variant-numeric:tabular-nums}
+.co-count b.bump{animation:repPop .35s cubic-bezier(.2,1.4,.4,1)}
+@keyframes repPop{0%{transform:scale(1.25);color:#9db4f7}100%{transform:scale(1)}}
+.co-count span{font-size:12px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:#c9c9ce}
+.co-tip{margin:16px auto 0;max-width:86%;text-align:center;font-size:17px;font-weight:700;padding:10px 16px;border-radius:12px;background:rgba(53,99,233,.9);opacity:0;transform:translateY(8px);transition:opacity .25s,transform .25s}
+.co-tip.show{opacity:1;transform:none}
+.co-bottom{padding:16px 20px calc(env(safe-area-inset-bottom) + 18px)}
+.co-score{text-align:center;font-size:13px;color:#c9c9ce;min-height:18px;margin-bottom:8px}
+.formnote{display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13px;color:#c9d6fb}
+.formnote .i{width:16px;height:16px;flex:none;color:var(--blue)}
 </style>
 </head>
 <body>

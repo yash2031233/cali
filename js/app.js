@@ -1,4 +1,5 @@
 import { EXERCISES as EX, TRACKS, DAYS, TESTS } from './data.js';
+import { supports as coachSupports, tipText } from './formcheck.js';
 
 /* ---------- helpers ---------- */
 const KEY = 'cali.v1';
@@ -20,7 +21,7 @@ function defaults() {
     levels: Object.fromEntries(Object.keys(TRACKS).map((k) => [k, 0])),
     workouts: [],
     tests: [{ date: dstr(), pushups: 30, pullups: 4, dips: 1 }],
-    settings: { bot: 'Cortexasistbot', restMain: 120, restAcc: 60, restWarm: 20, sound: true, wake: true },
+    settings: { bot: 'Cortexasistbot', restMain: 120, restAcc: 60, restWarm: 20, sound: true, wake: true, coach: true, voice: true },
     active: null,
     nextDay: null,
   };
@@ -199,6 +200,7 @@ const IC = {
   stop: svg('<rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/>', 'i', true),
   swap: svg('<path d="M7 7.5h12l-3.5-3.5M17 16.5H5l3.5 3.5"/>'),
   send: svg('<path d="M21 3 10 14"/><path d="m21 3-7 18-4-7-7-4z"/>'),
+  camera: svg('<path d="M3.5 8.5h3l2-2.5h7l2 2.5h3V19h-17z"/><circle cx="12" cy="13" r="3.5"/>'),
   arrowUp: svg('<path d="M12 19V5M6 11l6-6 6 6"/>'),
 };
 
@@ -326,7 +328,9 @@ function viewWorkout() {
         <div class="val"><span id="valNum">${ui.val}</span><small>${isHold ? 'seconds' : e.perSide ? 'reps per side' : 'reps'}</small></div>
         <button data-a="plus" aria-label="More">${IC.plus}</button>
       </div>
-      <button class="btn btn-primary mt" data-a="logSet">${extra ? 'Log extra set' : 'Log set'}</button>
+      ${S.settings.coach && coachSupports(it.ex) ? `<button class="btn btn-blue mt" data-a="coach">${IC.camera}${extra ? 'Extra set with camera' : 'Start set with camera'}</button>
+      <button class="btn btn-secondary mt" data-a="logSet">${extra ? 'Log extra set' : 'Log set'} manually</button>` : `<button class="btn btn-primary mt" data-a="logSet">${extra ? 'Log extra set' : 'Log set'}</button>`}
+      ${ui.lastForm && ui.lastForm.idx === A.idx ? `<div class="formnote">${IC.camera}<span>Last set: ${ui.lastForm.hold ? `${ui.lastForm.r.holdSec}s in good form` : `${ui.lastForm.r.clean}/${ui.lastForm.r.attempts} clean reps`}${ui.lastForm.r.topIssue ? ` · ${esc(tipText(ui.lastForm.r.topIssue))}` : ''}</span></div>` : ''}
       <div class="wk-nav">
         <button data-a="prevEx" ${A.idx === 0 ? 'disabled' : ''}>${IC.chevL}Previous</button>
         <button data-a="nextEx">${extra ? 'Next' : 'Skip'}${IC.chevR}</button>
@@ -656,6 +660,12 @@ function viewSettings() {
     <div class="group"><div class="row"><span>Telegram bot<small>Receives your workout summary</small></span><input data-set="bot" value="${esc(s.bot)}" autocapitalize="off" autocorrect="off" spellcheck="false"></div></div>
   </section>
   <section class="sec"><div class="sec-head"><h3>Notifications</h3></div>${notifSection()}</section>
+  <section class="sec"><div class="sec-head"><h3>Camera coach</h3></div>
+    <div class="group">
+      <div class="row"><span>Camera coach<small>Tracks your joints, counts reps, checks form. Runs on this phone, nothing is uploaded.</small></span>${sw('coach')}</div>
+      <div class="row"><span>Voice<small>Says rep counts and form tips out loud</small></span>${sw('voice')}</div></div>
+    <p class="small muted" style="margin:10px 0 0">Prop your phone 2–3 m away, side on, so your whole body is in frame.</p>
+  </section>
   <section class="sec"><div class="sec-head"><h3>Rest timer · seconds</h3></div>
     <div class="group">${numRow('restMain', 'Main lifts')}${numRow('restAcc', 'Accessories')}${numRow('restWarm', 'Warm-up')}
       <div class="row"><span>Sound when rest ends</span>${sw('sound')}</div>
@@ -843,7 +853,7 @@ function finishWorkout() {
   const any = A.logs.some((l) => l.length);
   if (!any) { S.active = null; save(); keepAwake(false); ui.tab = 'today'; render(); return; }
   const prevWorkouts = [...S.workouts];
-  const entries = A.items.map((it, i) => ({ ex: it.ex, kind: it.kind, track: it.track || null, level: it.level ?? null, target: it.target, planned: it.sets, sets: A.logs[i] })).filter((e) => e.sets.length);
+  const entries = A.items.map((it, i) => ({ ex: it.ex, kind: it.kind, track: it.track || null, level: it.level ?? null, target: it.target, planned: it.sets, sets: A.logs[i], ...(A.forms?.[i]?.length ? { form: A.forms[i] } : {}) })).filter((e) => e.sets.length);
   const levelUps = [];
   const prs = [];
   const seen = new Set();
@@ -943,6 +953,24 @@ const actions = {
   restAdd: () => { S.active.restEnd += 15000; S.active.restTotal += 15; save(); renderRest(); },
   feel: (t) => { ui.feel[t.dataset.i] = Number(t.dataset.f); const y = window.scrollY; ui.lastView = ui.retro ? 'retro' : 'checkin'; render(); window.scrollTo(0, y); },
   saveCheckin: applyCheckin,
+  coach: async () => {
+    const A = S.active, it = A.items[A.idx], e = EX[it.ex];
+    unlockAudio();
+    if (live) live.pause();
+    let mod;
+    try { mod = await import('./coach.js'); } catch (err) { toast('Camera coach could not load'); return; }
+    mod.open({
+      ex: it.ex, name: e.name, target: it.target, hold: e.type === 'hold', perSide: !!e.perSide, voice: S.settings.voice,
+      onCancel: () => render(),
+      onDone: (v, r) => {
+        A.forms = A.forms || {};
+        (A.forms[A.idx] = A.forms[A.idx] || []).push({ clean: r.clean, attempts: r.attempts, hold: r.holdSec, issue: r.topIssue });
+        ui.lastForm = { idx: A.idx, r, hold: e.type === 'hold' };
+        ui.val = v;
+        logSet();
+      },
+    });
+  },
   retro: () => { ui.retro = true; ui.feel = {}; render(); window.scrollTo(0, 0); },
   saveRetro: applyRetro,
   skipRetro: () => { if (!confirm('Skip rating these sessions? They stay in your history but won’t count toward level-ups.')) return; S.retroSkip = true; save(); ui.retro = false; render(); },
