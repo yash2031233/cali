@@ -252,6 +252,7 @@ function viewToday() {
   <div class="week rise" style="--d:3">
     ${week.map((d, i) => `<div class="wd ${st.set.has(d) ? 'on' : ''} ${d === today ? 'today' : ''}" style="--d:${i}"><span>${'SMTWTFS'[parseD(d).getDay()]}</span><i>${st.set.has(d) ? IC.check : ''}</i></div>`).join('')}
   </div>
+  ${!S.active && !S.retroSkip && unrated().length ? `<button class="notice blue rise" style="--d:4" data-a="retro"><span class="dot">${IC.arrowUp}</span><span class="grow"><b>Rate your ${unrated().length} earlier session${unrated().length > 1 ? 's' : ''}</b><br><span class="small muted">So they count toward leveling up</span></span><span class="chev">${IC.chevR}</span></button>` : ''}
   ${S.active ? `<button class="notice blue rise" style="--d:4" data-a="resume"><span class="dot">${IC.play}</span><span class="grow"><b>Workout in progress</b><br><span class="small muted">${DAYS[S.active.day].name} · started ${fmtClock(Date.now() - S.active.start)} ago</span></span><span class="chev">${IC.chevR}</span></button>` : ''}
   ${st.doneToday ? todays.map((w) => `<div class="notice rise" style="--d:4"><span class="dot">${IC.check}</span><span class="grow"><b>${DAYS[w.day].name} complete</b><br><span class="small muted">${Math.round((w.end - w.start) / 60000)} min · ${w.entries.reduce((a, e) => a + e.sets.length, 0)} sets</span></span></div>`).join('') : ''}
   <section class="sec">
@@ -376,6 +377,50 @@ function viewCheckin() {
     <button class="btn btn-primary mt2" data-a="saveCheckin" ${ready ? '' : 'disabled'}>${ready ? 'Save check-in' : `Answer ${items.filter(({ i }) => !ui.feel[i]).length} more`}</button>
   </div>`;
 }
+/* ---------- rating sessions logged before check-ins existed ---------- */
+const unrated = () => S.workouts.filter((w) => w.id !== S.pendingCheckin && w.checkin !== 'done' && checkItems(w).length && checkItems(w).every(({ e }) => !e.feel));
+function viewRetro() {
+  const ws = unrated();
+  if (!ws.length) { ui.retro = false; return viewToday(); }
+  const keys = ws.flatMap((w) => checkItems(w).map(({ i }) => `${w.id}:${i}`));
+  const left = keys.filter((k) => !ui.feel[k]).length;
+  let n = 1;
+  return `<div class="checkin">
+    <header class="page-head rise"><div class="over">${ws.length} earlier session${ws.length > 1 ? 's' : ''}</div><h1>Rate past sessions</h1></header>
+    <p class="muted rise" style="--d:1;margin:8px 0 6px">These were logged before check-ins existed. Rate them the best you remember so they count toward your next level. Levels you already have stay.</p>
+    ${ws.map((w) => `<div class="over rise" style="--d:${n++};margin-top:22px">${longDate(parseD(w.date))} · ${DAYS[w.day].name}</div>
+      ${checkItems(w).map(({ e, i }) => {
+        const ex = EX[e.ex], hit = hitAll(e), k = `${w.id}:${i}`;
+        return `<section class="ck rise" style="--d:${n++}">
+          <div class="ck-head"><img class="thumb" data-thumb="${ex.anim}" alt=""><div class="exmeta"><b>${esc(ex.name)}</b><span>Lv ${e.level + 1} · goal ${targetText({ ex: e.ex, sets: e.planned, target: e.target })}</span></div></div>
+          <div class="ck-did ${hit ? 'hit' : ''}">${hit ? IC.check : ''}You did ${setsText(e.ex, e.sets)}${hit ? '' : ' · goal not hit'}</div>
+          <div class="feel">${[1, 2, 3, 4].map((f) => `<button class="${ui.feel[k] === f ? 'on' : ''}" data-a="feel" data-i="${k}" data-f="${f}"><b>${FEEL[f].k}</b><small>${FEEL[f].d}</small></button>`).join('')}</div>
+        </section>`;
+      }).join('')}`).join('')}
+    <button class="btn btn-primary mt2" data-a="saveRetro" ${left ? 'disabled' : ''}>${left ? `Answer ${left} more` : 'Save ratings'}</button>
+    <button class="btn btn-secondary mt" data-a="skipRetro">Skip, don’t count them</button>
+  </div>`;
+}
+function applyRetro() {
+  const ws = unrated();
+  const touched = new Set();
+  ws.forEach((w) => {
+    checkItems(w).forEach(({ e, i }) => { e.feel = ui.feel[`${w.id}:${i}`]; touched.add(e.track); });
+    w.checkin = 'done';
+  });
+  const levelUps = [];
+  touched.forEach((t) => {
+    if (readiness(t, S.levels[t]) >= NEED && S.levels[t] < TRACKS[t].levels.length - 1) { S.levels[t]++; levelUps.push({ track: t, to: S.levels[t] }); }
+  });
+  const last = ws[ws.length - 1];
+  if (last && levelUps.length) last.levelUps = [...(last.levelUps || []), ...levelUps];
+  save();
+  ui.retro = false; ui.feel = {};
+  render(); window.scrollTo(0, 0);
+  if (levelUps.length) { setTimeout(() => burst(true), 250); toast(`Level up: ${levelUps.map((l) => TRACKS[l.track].short || TRACKS[l.track].name).join(', ')}`); }
+  else toast('Ratings saved. They now count toward your next level.');
+}
+
 function applyCheckin() {
   const w = S.workouts.find((x) => x.id === ui.checkin);
   if (!w) return;
@@ -693,6 +738,7 @@ function render() {
   let html, viewKey;
   let showNav = true;
   if (S.active && ui.tab === 'workout') { html = viewWorkout(); showNav = false; viewKey = `workout:${S.active.idx}`; }
+  else if (ui.retro) { html = viewRetro(); showNav = false; viewKey = 'retro'; }
   else if (ui.checkin) { html = viewCheckin(); showNav = false; viewKey = 'checkin'; }
   else if (ui.summary) { html = viewSummary(); showNav = false; viewKey = 'summary'; }
   else {
@@ -895,8 +941,11 @@ const actions = {
   },
   restSkip: () => { S.active.restEnd = null; save(); render(); },
   restAdd: () => { S.active.restEnd += 15000; S.active.restTotal += 15; save(); renderRest(); },
-  feel: (t) => { ui.feel[t.dataset.i] = Number(t.dataset.f); const y = window.scrollY; ui.lastView = 'checkin'; render(); window.scrollTo(0, y); },
+  feel: (t) => { ui.feel[t.dataset.i] = Number(t.dataset.f); const y = window.scrollY; ui.lastView = ui.retro ? 'retro' : 'checkin'; render(); window.scrollTo(0, y); },
   saveCheckin: applyCheckin,
+  retro: () => { ui.retro = true; ui.feel = {}; render(); window.scrollTo(0, 0); },
+  saveRetro: applyRetro,
+  skipRetro: () => { if (!confirm('Skip rating these sessions? They stay in your history but won’t count toward level-ups.')) return; S.retroSkip = true; save(); ui.retro = false; render(); },
   closeSummary: () => { ui.summary = null; render(); },
   copyCortex: () => { try { navigator.clipboard && navigator.clipboard.writeText(ui.cortexMsg || ''); } catch (e) { /* ignore */ } },
   calPrev: () => { let [y, m] = ui.calMonth; m--; if (m < 0) { m = 11; y--; } ui.calMonth = [y, m]; render(); },
