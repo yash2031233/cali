@@ -9,6 +9,9 @@ const parts = new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour: 'numeric', 
 const h = Number(parts.find((p) => p.type === 'hour').value), m = Number(parts.find((p) => p.type === 'minute').value);
 const now = h * 60 + m;
 const inSlot = SLOTS.some((s) => { const [sh, sm] = s.split(':').map(Number); const t = sh * 60 + sm; return now >= t - 10 && now < t + 50; });
+// Training days only: Monday, Wednesday, Friday. Rest days get no notifications.
+const weekday = new Intl.DateTimeFormat('en-US', { timeZone: TZ, weekday: 'short' }).format(new Date());
+if (process.env.FORCE !== 'true' && !['Mon', 'Wed', 'Fri'].includes(weekday)) { console.log(`${weekday} is a rest day. Skipping.`); process.exit(0); }
 if (process.env.FORCE !== 'true' && !inSlot) { console.log(`Not a notification slot (${h}:${String(m).padStart(2, '0')} ${TZ}). Skipping.`); process.exit(0); }
 
 if (!process.env.PUSH_SUB || !process.env.VAPID_PRIVATE_JWK) { console.error('Missing PUSH_SUB or VAPID_PRIVATE_JWK secret.'); process.exit(1); }

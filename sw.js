@@ -1,8 +1,8 @@
 // Offline cache + push notifications.
 // Bump VERSION when files change so phones pick up the update.
-const VERSION = 'cali-v8';
-const FILES = ['./', 'index.html', 'manifest.webmanifest', 'js/app.js', 'js/data.js', 'js/figure.js', 'js/messages.js', 'js/formcheck.js', 'js/coach.js', 'js/three.module.min.js', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
-importScripts('js/messages.js');
+const VERSION = 'cali-v9';
+const FILES = ['./', 'index.html', 'manifest.webmanifest', 'js/app.js', 'js/data.js', 'js/figure.js', 'js/schedule.js', 'js/messages.js', 'js/formcheck.js', 'js/coach.js', 'js/three.module.min.js', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
+importScripts('js/schedule.js', 'js/messages.js');
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
@@ -44,24 +44,16 @@ async function kvSet(k, v) {
 const pad = (n) => String(n).padStart(2, '0');
 const dstr = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const addDays = (s, n) => { const [y, m, d] = s.split('-').map(Number); const t = new Date(y, m - 1, d + n); return dstr(t); };
-const DAYNAME = { pull: 'Pull day', push: 'Push day' };
 function context(snap) {
-  const dates = new Set(snap?.dates || []);
+  const SC = self.CALI_SCHED;
   const today = dstr(new Date());
-  const doneToday = dates.has(today);
-  let streak = 0;
-  let d = doneToday ? today : addDays(today, -1);
-  while (dates.has(d)) { streak++; d = addDays(d, -1); }
-  let best = 0, run = 0, prev = null;
-  [...dates].sort().forEach((x) => { run = prev && addDays(prev, 1) === x ? run + 1 : 1; best = Math.max(best, run); prev = x; });
-  const other = (k) => (k === 'pull' ? 'push' : 'pull');
-  const last = snap?.lastDay;
-  const dayKey = doneToday ? last : (snap?.override || (last ? other(last) : 'pull'));
-  let missed = 0;
-  if (snap?.lastDate && !doneToday) { let t = snap.lastDate; while (t < today) { t = addDays(t, 1); missed++; } missed = Math.max(0, missed - 1); }
+  const i = SC.streakInfo(snap?.dates || [], today);
+  const ov = snap?.override && snap.override.date === today ? snap.override.day : null;
+  const dayKey = ov || i.todayKey || SC.nextTraining(today).key;
+  const nt = SC.nextTraining(today);
   return {
-    streak, best, total: dates.size, doneToday, missed,
-    day: DAYNAME[dayKey] || 'Pull day', next: DAYNAME[other(dayKey || 'pull')], main: snap?.main?.[dayKey] || 'Pull-ups',
+    streak: i.cur, best: i.best, total: i.total, doneToday: i.doneToday, missed: i.missed, rest: !ov && !i.todayKey,
+    day: SC.NAMES[dayKey], next: `${nt.weekday}'s ${SC.NAMES[nt.key]}`, main: snap?.main?.[dayKey] || 'Pull-ups',
   };
 }
 

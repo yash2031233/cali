@@ -12,6 +12,8 @@ export const EXERCISES = {
     cues: ['Hands wider than shoulders', 'Body straight, squeeze glutes', 'Lower chest between your hands', 'Press back up to full lockout'] },
   diamond: { name: 'Diamond push-ups', type: 'reps', anim: 'diamond',
     cues: ['Hands together under your chest, thumbs and index fingers touching', 'Elbows track back along your sides', 'Lower until your chest touches your hands', 'Press up, squeezing your triceps'] },
+  closegrip: { short: 'Close-grip PU', name: 'Close-grip push-ups', type: 'reps', anim: 'diamond',
+    cues: ['Hands shoulder-width or a little narrower', 'Elbows tucked tight along your ribs', 'Body in one straight line, glutes squeezed', 'Chest to the floor, press to full lockout'] },
   decline: { name: 'Decline push-ups', type: 'reps', anim: 'decline',
     cues: ['Feet up on a box or bench', 'Hands slightly wider than shoulders', 'Keep hips in line, no sagging', 'Lower your forehead toward the floor and press up'] },
   parpush: { short: 'Parallette PU', name: 'Deep parallette push-ups', type: 'reps', anim: 'parpush',
@@ -55,76 +57,75 @@ export const EXERCISES = {
 };
 
 // Skill trees. You start at level 0 and level up when every set hits the target.
+// Skill trees are switched off. Kept only so older workouts in your history still show their level-ups.
 export const TRACKS = {
   pull: { short: 'Pull-ups', name: 'Pull-ups', group: 'Pull', levels: [
-    { ex: 'pullup', sets: 5, target: 3 },
-    { ex: 'pullup', sets: 4, target: 5 },
+    { ex: 'pullup', sets: 3, target: 2, min: 1 },
+    { ex: 'pullup', sets: 3, target: 3 },
+    { ex: 'pullup', sets: 3, target: 5 },
     { ex: 'pullup', sets: 3, target: 8 },
     { ex: 'pullup', sets: 3, target: 10 },
-    { ex: 'pullup', sets: 3, target: 12 },
   ] },
   rows: { short: 'Rows', name: 'Rows', group: 'Pull', levels: [
     { ex: 'rows', sets: 3, target: 8 },
     { ex: 'rows', sets: 3, target: 12 },
     { ex: 'rows', sets: 4, target: 15 },
   ] },
-  dips: { short: 'Dips', name: 'Dips', group: 'Push', levels: [
-    { ex: 'dipneg', sets: 4, target: 3 },
-    { ex: 'dips', sets: 4, target: 3 },
-    { ex: 'dips', sets: 3, target: 6 },
-    { ex: 'dips', sets: 3, target: 10 },
-    { ex: 'dips', sets: 3, target: 15 },
-  ] },
   push: { short: 'Push-ups', name: 'Push-up strength', group: 'Push', levels: [
+    { ex: 'parpush', sets: 3, target: 8 },
     { ex: 'parpush', sets: 3, target: 12 },
     { ex: 'archer', sets: 3, target: 5 },
     { ex: 'archer', sets: 3, target: 8 },
     { ex: 'ppp', sets: 3, target: 8 },
-    { ex: 'ppp', sets: 3, target: 12 },
   ] },
   pike: { short: 'Handstand', name: 'Pike / handstand path', group: 'Push', levels: [
+    { ex: 'pike', sets: 2, target: 6 },
     { ex: 'pike', sets: 3, target: 8 },
     { ex: 'pike', sets: 3, target: 12 },
     { ex: 'pike', sets: 4, target: 15 },
   ] },
   hangcore: { short: 'Hanging', name: 'Hanging core', group: 'Core', levels: [
-    { ex: 'kneeraise', sets: 3, target: 10 },
+    { ex: 'kneeraise', sets: 2, target: 10 },
+    { ex: 'kneeraise', sets: 3, target: 12 },
     { ex: 'legraise', sets: 3, target: 8 },
     { ex: 'legraise', sets: 3, target: 12 },
     { ex: 't2b', sets: 3, target: 5 },
-    { ex: 't2b', sets: 3, target: 10 },
   ] },
-  lsit: { short: 'L-sit', name: 'L-sit', group: 'Core', levels: [
-    { ex: 'tuck', sets: 4, target: 10 },
-    { ex: 'tuck', sets: 4, target: 20 },
-    { ex: 'oneleg', sets: 4, target: 10 },
-    { ex: 'lsit', sets: 4, target: 10 },
-    { ex: 'lsit', sets: 4, target: 20 },
+  // Not in the current plan. Kept so older workouts in your history still display.
+  dips: { retired: true, short: 'Dips', name: 'Dips', group: 'Push', levels: [
+    { ex: 'dipneg', sets: 4, target: 3 }, { ex: 'dips', sets: 4, target: 3 }, { ex: 'dips', sets: 3, target: 6 }, { ex: 'dips', sets: 3, target: 10 }, { ex: 'dips', sets: 3, target: 15 },
+  ] },
+  lsit: { retired: true, short: 'L-sit', name: 'L-sit', group: 'Core', levels: [
+    { ex: 'tuck', sets: 4, target: 10 }, { ex: 'tuck', sets: 4, target: 20 }, { ex: 'oneleg', sets: 4, target: 10 }, { ex: 'lsit', sets: 4, target: 10 }, { ex: 'lsit', sets: 4, target: 20 },
   ] },
 };
 
 // Block kinds: warm (warm-up), main (main lifts, long rest), acc (accessory), weak (weak-point practice)
+// Fixed sets × reps, no leveling. Weekly plan: Monday pull, Wednesday push, Friday full upper body (see js/schedule.js for the week).
 export const DAYS = {
   pull: { name: 'Pull day', blocks: [
-    { kind: 'warm', ex: 'armcircles', sets: 1, target: 20 },
-    { kind: 'warm', ex: 'scappull', sets: 1, target: 10 },
-    { kind: 'main', track: 'pull' },
-    { kind: 'acc', ex: 'pullneg', sets: 2, target: 3 },
-    { kind: 'acc', track: 'rows' },
-    { kind: 'weak', ex: 'dipneg', sets: 2, target: 3 },
-    { kind: 'acc', track: 'hangcore' },
-    { kind: 'acc', ex: 'deadhang', sets: 1, target: 45 },
+    { kind: 'warm', ex: 'scappull', sets: 2, target: 8 },
+    { kind: 'main', ex: 'pullup', sets: 3, target: 2, min: 1 },
+    { kind: 'acc', ex: 'rows', sets: 3, target: 8 },
+    { kind: 'acc', ex: 'pullneg', sets: 2, target: 2 },
+    { kind: 'acc', ex: 'kneeraise', sets: 2, target: 10 },
+    { kind: 'acc', ex: 'deadhang', sets: 1, target: 30 },
   ] },
   push: { name: 'Push day', blocks: [
     { kind: 'warm', ex: 'armcircles', sets: 1, target: 20 },
-    { kind: 'warm', ex: 'pushup', sets: 1, target: 10 },
-    { kind: 'main', track: 'dips' },
-    { kind: 'main', track: 'push' },
-    { kind: 'acc', track: 'pike' },
-    { kind: 'weak', ex: 'pullneg', sets: 2, target: 3 },
-    { kind: 'acc', track: 'lsit' },
-    { kind: 'acc', ex: 'hollow', sets: 3, target: 20 },
-    { kind: 'acc', ex: 'plank', sets: 1, target: 60 },
+    { kind: 'main', ex: 'parpush', sets: 3, target: 8 },
+    { kind: 'acc', ex: 'pike', sets: 2, target: 6 },
+    { kind: 'acc', ex: 'closegrip', sets: 2, target: 6 },
+    { kind: 'acc', ex: 'hollow', sets: 2, target: 20 },
+    { kind: 'acc', ex: 'plank', sets: 1, target: 30 },
+  ] },
+  full: { name: 'Full upper body', blocks: [
+    { kind: 'main', ex: 'pullup', sets: 2, target: 1 },
+    { kind: 'acc', ex: 'pushup', sets: 2, target: 10 },
+    { kind: 'acc', ex: 'rows', sets: 2, target: 8 },
+    { kind: 'acc', ex: 'pike', sets: 2, target: 5 },
+    { kind: 'acc', ex: 'kneeraise', sets: 2, target: 8 },
+    { kind: 'acc', ex: 'plank', sets: 1, target: 30 },
   ] },
 };
 

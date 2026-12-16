@@ -12,7 +12,9 @@ const addDays = (s, n) => { const d = parseD(s); d.setDate(d.getDate() + n); ret
 const fmtSecs = (s) => (s >= 60 ? `${Math.floor(s / 60)}:${pad(s % 60)}` : `${s}s`);
 const fmtClock = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${pad(s % 60)}`; };
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-const other = (d) => (d === 'pull' ? 'push' : 'pull');
+const SC = self.CALI_SCHED; // weekly schedule + streak math (js/schedule.js)
+const DAYKEYS = ['pull', 'push', 'full'];
+const cycleDay = (d) => DAYKEYS[(DAYKEYS.indexOf(d) + 1) % DAYKEYS.length];
 
 /* ---------- state ---------- */
 function defaults() {
@@ -53,7 +55,7 @@ async function kvSet(k, v) { try { const db = await idb(); db.transaction('kv', 
 function mirror() {
   const last = S.workouts[S.workouts.length - 1];
   const mainOf = (d) => { const it = buildPlan(d).find((x) => x.kind === 'main'); return it ? EX[it.ex].name : ''; };
-  kvSet('snap', { dates: [...new Set(S.workouts.map((w) => w.date))], lastDay: last?.day || null, lastDate: last?.date || null, override: S.nextDay, main: { pull: mainOf('pull'), push: mainOf('push') } });
+  kvSet('snap', { dates: [...new Set(S.workouts.map((w) => w.date))], lastDay: last?.day || null, lastDate: last?.date || null, override: S.override || null, main: { pull: mainOf('pull'), push: mainOf('push'), full: mainOf('full') } });
 }
 
 const ui = { checkin: null, feel: {}, lastView: '', line: '', lineKey: '', push: null, tab: 'today', calMonth: null, calSel: null, summary: null, modal: null, progEx: 'pullup', val: 0, valKey: '', holdStart: null, restAlerted: false };
@@ -61,19 +63,17 @@ const ui = { checkin: null, feel: {}, lastView: '', line: '', lineKey: '', push:
 /* ---------- derived data ---------- */
 function streaks() {
   const set = new Set(S.workouts.map((w) => w.date));
-  const today = dstr();
-  let cur = 0;
-  let d = set.has(today) ? today : addDays(today, -1);
-  while (set.has(d)) { cur++; d = addDays(d, -1); }
-  let best = 0, run = 0, prev = null;
-  [...set].sort().forEach((x) => { run = prev && addDays(prev, 1) === x ? run + 1 : 1; best = Math.max(best, run); prev = x; });
-  return { cur, best, doneToday: set.has(today), total: S.workouts.length, set };
+  return { ...SC.streakInfo(set, dstr()), total: S.workouts.length, set };
 }
+// The workout shown (and started) on the Today screen.
 function nextDayKey() {
-  if (S.nextDay) return S.nextDay;
-  const last = S.workouts[S.workouts.length - 1];
-  return last ? other(last.day) : 'pull';
+  const today = dstr();
+  if (S.override && S.override.date === today) return S.override.day;
+  const done = S.workouts.some((w) => w.date === today);
+  if (!done && SC.trainKey(today)) return SC.trainKey(today);
+  return SC.nextTraining(today).key;
 }
+const restToday = () => { const today = dstr(); return !SC.trainKey(today) && !(S.override && S.override.date === today); };
 function buildPlan(day) {
   return DAYS[day].blocks.map((b) => {
     if (b.track) {
@@ -104,7 +104,7 @@ const unit = (ex) => (EX[ex].type === 'hold' ? 's' : '');
 const targetText = (it) => {
   const e = EX[it.ex];
   if (e.type === 'hold') return `${it.sets} × ${fmtSecs(it.target)}`;
-  return `${it.sets} × ${it.target}${e.perSide ? '/side' : ''}${e.type === 'neg' ? ' (5s down)' : ''}`;
+  return `${it.sets} × ${it.min ? `${it.min}–` : ''}${it.target}${e.perSide ? '/side' : ''}${e.type === 'neg' ? ' (5s down)' : ''}`;
 };
 const setsText = (ex, sets) => sets.map((v) => (EX[ex].type === 'hold' ? fmtSecs(v) : v)).join(' · ');
 
@@ -210,8 +210,9 @@ const longDate = (d = new Date()) => `${DOW_LONG[d.getDay()]}, ${MONTHS[d.getMon
 
 function todayLine(st, day, mainIt) {
   if (!self.caliPick) return '';
-  const doneDay = st.doneToday ? (S.workouts[S.workouts.length - 1]?.day || day) : day;
-  const state = { streak: st.cur, best: st.best, total: st.total, doneToday: st.doneToday, missed: 0, day: DAYS[doneDay].name, next: DAYS[st.doneToday ? day : other(day)].name, main: mainIt ? EX[mainIt.ex].name : '' };
+  const nt = SC.nextTraining(dstr());
+  const state = { streak: st.cur, best: st.best, total: st.total, doneToday: st.doneToday, missed: st.missed, rest: restToday(),
+    day: DAYS[day].name, next: `${nt.weekday}'s ${DAYS[nt.key].name}`, main: mainIt ? EX[mainIt.ex].name : '' };
   const now = new Date();
   const cat = self.caliCategory(state, now.getHours() + now.getMinutes() / 60);
   const key = `${dstr()}:${cat}:${st.cur}`;
@@ -226,45 +227,53 @@ function viewToday() {
   const week = [...Array(7)].map((_, i) => addDays(today, i - 6));
   const todays = S.workouts.filter((w) => w.date === today);
   const mainIt = plan.find((x) => x.kind === 'main') || plan[0];
-  const weekDone = week.filter((d) => st.set.has(d)).length;
+  const rest = restToday() && !st.doneToday;
+  const nt = SC.nextTraining(today);
+  const restInfo = SC.REST[parseD(today).getDay()];
+  // this week = Monday..Sunday; the ring fills with the planned sessions
+  const mon = addDays(today, -((parseD(today).getDay() + 6) % 7));
+  const weekDays = [...Array(7)].map((_, i) => addDays(mon, i));
+  const planned = weekDays.filter((d) => SC.trainKey(d)).length;
+  const weekDone = weekDays.filter((d) => st.set.has(d)).length;
+  const monthCount = [...st.set].filter((d) => d.startsWith(today.slice(0, 7))).length;
   const C = 2 * Math.PI * 42;
+  const nextLbl = `${nt.weekday} · ${DAYS[nt.key].name}`;
   return `
   <section class="hero rise" style="--d:0">
-    <div id="stageSlot" class="stage-slot hero-stage" data-ex="${mainIt.ex}"></div>
+    <div id="stageSlot" class="stage-slot hero-stage" data-ex="${rest ? 'deadhang' : mainIt.ex}"></div>
     <div class="hero-shade"></div>
-    <div class="hero-top"><span class="over">${longDate()}</span><span class="over">${weekDone}/7 this week</span></div>
+    <div class="hero-top"><span class="over">${longDate()}</span><span class="over">${weekDone}/${planned} this week</span></div>
     <div class="hero-bottom">
       <div>
-        <div class="over" style="color:#8aa6f5">${st.doneToday ? 'Completed today' : `Today · ${esc(EX[mainIt.ex].name)}`}</div>
-        <h1 class="display">${st.doneToday ? 'Done.' : esc(DAYS[day].name)}</h1>
-        ${st.doneToday ? `<div class="small muted">Next up: ${DAYS[day].name}, tomorrow at 4</div>` : ''}
+        <div class="over" style="color:#8aa6f5">${st.doneToday ? 'Completed today' : rest ? esc(restInfo.title) : `Today · ${esc(EX[mainIt.ex].name)}`}</div>
+        <h1 class="display">${st.doneToday ? 'Done.' : rest ? 'Rest day' : esc(DAYS[day].name)}</h1>
+        ${st.doneToday ? `<div class="small muted">Next up: ${nextLbl}, 4 PM</div>` : rest ? `<div class="small muted">${esc(restInfo.note)}</div>` : ''}
       </div>
       <div class="sring" style="--c:${C}">
-        <svg viewBox="0 0 96 96"><circle class="t" cx="48" cy="48" r="42"/><circle class="p" cx="48" cy="48" r="42" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - weekDone / 7)}"/></svg>
-        <div class="c"><b data-count="${st.cur}">${st.cur}</b><span>Day streak</span></div>
+        <svg viewBox="0 0 96 96"><circle class="t" cx="48" cy="48" r="42"/><circle class="p" cx="48" cy="48" r="42" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - Math.min(1, weekDone / planned))}"/></svg>
+        <div class="c"><b data-count="${st.cur}">${st.cur}</b><span>Streak</span></div>
       </div>
     </div>
   </section>
-  ${ui.line !== null ? `<div class="orders rise" style="--d:1"><div class="over">Orders</div><p class="line" data-type>${esc(todayLine(st, day, mainIt))}</p></div>` : ''}
+  ${ui.line !== null ? `<div class="orders rise" style="--d:1"><div class="over">${rest ? 'Rest day' : 'Orders'}</div><p class="line" data-type>${esc(todayLine(st, day, mainIt))}</p></div>` : ''}
   <div class="stats rise" style="--d:2">
     <div><b data-count="${st.best}">${st.best}</b><span>Best streak</span></div>
     <div><b data-count="${st.total}">${st.total}</b><span>Workouts</span></div>
-    <div><b data-count="${Object.values(S.levels).reduce((a, b) => a + b, 0)}">${Object.values(S.levels).reduce((a, b) => a + b, 0)}</b><span>Levels earned</span></div>
+    <div><b data-count="${monthCount}">${monthCount}</b><span>This month</span></div>
   </div>
   <div class="week rise" style="--d:3">
-    ${week.map((d, i) => `<div class="wd ${st.set.has(d) ? 'on' : ''} ${d === today ? 'today' : ''}" style="--d:${i}"><span>${'SMTWTFS'[parseD(d).getDay()]}</span><i>${st.set.has(d) ? IC.check : ''}</i></div>`).join('')}
+    ${week.map((d, i) => `<div class="wd ${st.set.has(d) ? 'on' : ''} ${d === today ? 'today' : ''} ${!SC.trainKey(d) && !st.set.has(d) ? 'rest' : ''}" style="--d:${i}"><span>${'SMTWTFS'[parseD(d).getDay()]}</span><i>${st.set.has(d) ? IC.check : !SC.trainKey(d) ? '–' : ''}</i></div>`).join('')}
   </div>
-  ${!S.active && !S.retroSkip && unrated().length ? `<button class="notice blue rise" style="--d:4" data-a="retro"><span class="dot">${IC.arrowUp}</span><span class="grow"><b>Rate your ${unrated().length} earlier session${unrated().length > 1 ? 's' : ''}</b><br><span class="small muted">So they count toward leveling up</span></span><span class="chev">${IC.chevR}</span></button>` : ''}
-  ${S.active ? `<button class="notice blue rise" style="--d:4" data-a="resume"><span class="dot">${IC.play}</span><span class="grow"><b>Workout in progress</b><br><span class="small muted">${DAYS[S.active.day].name} · started ${fmtClock(Date.now() - S.active.start)} ago</span></span><span class="chev">${IC.chevR}</span></button>` : ''}
-  ${st.doneToday ? todays.map((w) => `<div class="notice rise" style="--d:4"><span class="dot">${IC.check}</span><span class="grow"><b>${DAYS[w.day].name} complete</b><br><span class="small muted">${Math.round((w.end - w.start) / 60000)} min · ${w.entries.reduce((a, e) => a + e.sets.length, 0)} sets</span></span></div>`).join('') : ''}
+  ${S.active ? `<button class="notice blue rise" style="--d:4" data-a="resume"><span class="dot">${IC.play}</span><span class="grow"><b>Workout in progress</b><br><span class="small muted">${(DAYS[S.active.day] || { name: 'Workout' }).name} · started ${fmtClock(Date.now() - S.active.start)} ago</span></span><span class="chev">${IC.chevR}</span></button>` : ''}
+  ${st.doneToday ? todays.map((w) => `<div class="notice rise" style="--d:4"><span class="dot">${IC.check}</span><span class="grow"><b>${(DAYS[w.day] || { name: 'Workout' }).name} complete</b><br><span class="small muted">${Math.round((w.end - w.start) / 60000)} min · ${w.entries.reduce((a, e) => a + e.sets.length, 0)} sets</span></span></div>`).join('') : ''}
   <section class="sec">
     <div class="sec-head rise" style="--d:4">
-      <h3>${st.doneToday ? `Next · ${DAYS[day].name}` : 'Today’s session'}</h3>
-      <button class="link" data-a="switchDay">${IC.swap}${DAYS[other(day)].name}</button>
+      <h3>${st.doneToday || rest ? `Next · ${nextLbl}` : 'Today’s session'}</h3>
+      <button class="link" data-a="switchDay">${IC.swap}${DAYS[cycleDay(day)].name}</button>
     </div>
     <ul class="exlist">${plan.map((it, i) => exRow(it, i)).join('')}</ul>
-    <p class="small muted" style="margin:12px 0 0">${plan.length} exercises · about 45 minutes</p>
-    ${S.active ? '' : `<button class="btn ${st.doneToday ? 'btn-secondary' : 'btn-primary shine'} mt2" data-a="start">${st.doneToday ? 'Train again' : 'Start workout'}</button>`}
+    <p class="small muted" style="margin:12px 0 0">${plan.length} exercises</p>
+    ${S.active ? '' : `<button class="btn ${st.doneToday || rest ? 'btn-secondary' : 'btn-primary shine'} mt2" data-a="start">${st.doneToday ? 'Train again' : rest ? 'Train anyway' : 'Start workout'}</button>`}
   </section>`;
 }
 function exRow(it, i) {
@@ -285,7 +294,7 @@ function viewWorkout() {
   const pct = Math.round((A.idx / items.length) * 100);
   const top = `<header class="wk-top">
       <button class="icon-btn" data-a="endWorkout" aria-label="End workout">${IC.x}</button>
-      <div class="wk-title">${DAYS[A.day].name}<small class="num" id="elapsed">${fmtClock(Date.now() - A.start)}</small></div>
+      <div class="wk-title">${(DAYS[A.day] || { name: 'Workout' }).name}<small class="num" id="elapsed">${fmtClock(Date.now() - A.start)}</small></div>
       <div class="wk-count num">${Math.min(A.idx + 1, items.length)}/${items.length}</div>
     </header>
     <div class="pbar"><i style="width:${pct}%"></i></div>`;
@@ -310,7 +319,7 @@ function viewWorkout() {
   const last = lastSets(it.ex);
   const kindLbl = { warm: 'Warm-up', main: 'Main', acc: 'Accessory', weak: 'Weak point' }[it.kind];
   const isHold = e.type === 'hold';
-  const goal = isHold ? fmtSecs(it.target) : `${it.target} ${e.perSide ? 'reps per side' : e.type === 'neg' ? 'slow reps' : 'reps'}`;
+  const goal = isHold ? fmtSecs(it.target) : `${it.min ? `${it.min}–` : ''}${it.target} ${e.perSide ? 'reps per side' : e.type === 'neg' ? 'slow reps' : 'reps'}`;
   const n = Math.max(it.sets, logs.length);
   return `<div class="wk">${top}
     <div id="stageSlot" class="stage-slot" data-ex="${it.ex}"></div>
@@ -392,7 +401,7 @@ function viewRetro() {
   return `<div class="checkin">
     <header class="page-head rise"><div class="over">${ws.length} earlier session${ws.length > 1 ? 's' : ''}</div><h1>Rate past sessions</h1></header>
     <p class="muted rise" style="--d:1;margin:8px 0 6px">These were logged before check-ins existed. Rate them the best you remember so they count toward your next level. Levels you already have stay.</p>
-    ${ws.map((w) => `<div class="over rise" style="--d:${n++};margin-top:22px">${longDate(parseD(w.date))} · ${DAYS[w.day].name}</div>
+    ${ws.map((w) => `<div class="over rise" style="--d:${n++};margin-top:22px">${longDate(parseD(w.date))} · ${(DAYS[w.day] || { name: 'Workout' }).name}</div>
       ${checkItems(w).map(({ e, i }) => {
         const ex = EX[e.ex], hit = hitAll(e), k = `${w.id}:${i}`;
         return `<section class="ck rise" style="--d:${n++}">
@@ -455,7 +464,7 @@ function viewSummary() {
   const reps = w.entries.filter((e) => EX[e.ex].type !== 'hold').reduce((a, e) => a + e.sets.reduce((x, y) => x + y, 0), 0);
   const holds = w.entries.filter((e) => EX[e.ex].type === 'hold').reduce((a, e) => a + e.sets.reduce((x, y) => x + y, 0), 0);
   const mins = Math.max(1, Math.round((w.end - w.start) / 60000));
-  const lines = [`✅ Workout done: ${DAYS[w.day].name} (${mins} min). ${sets} sets, ${reps} reps${holds ? `, ${holds}s of holds` : ''}. Streak: ${st.cur} day${st.cur === 1 ? '' : 's'} 🔥`];
+  const lines = [`✅ Workout done: ${(DAYS[w.day] || { name: 'Workout' }).name} (${mins} min). ${sets} sets, ${reps} reps${holds ? `, ${holds}s of holds` : ''}. Streak: ${st.cur} 🔥`];
   w.levelUps.forEach((l) => lines.push(`⬆️ Level up: ${TRACKS[l.track].name} → Lv ${l.to + 1}`));
   w.prs.forEach((p) => lines.push(`🏆 PR: ${EX[p.ex].name} ${EX[p.ex].type === 'hold' ? fmtSecs(p.value) : p.value}`));
   ui.cortexMsg = lines.join('\n');
@@ -464,7 +473,7 @@ function viewSummary() {
   return `<div class="summary">
     <div class="done-ring ${w.levelUps.length ? 'blue' : ''}"><svg viewBox="0 0 96 96"><circle cx="48" cy="48" r="44" pathLength="1"/>${w.levelUps.length ? '<path pathLength="1" d="M48 66V30M34 44l14-14 14 14"/>' : '<path pathLength="1" d="M31 49.5l11 11 23-24"/>'}</svg></div>
     <h1>Workout complete</h1>
-    <p class="muted">${st.cur}-day streak. Next session tomorrow at 4.</p>
+    <p class="muted">${st.cur}-workout streak. Next session: ${SC.nextTraining(dstr()).weekday} at 4.</p>
     <div class="stats four">
       <div><b data-count="${mins}">${mins}</b><span>Minutes</span></div>
       <div><b data-count="${sets}">${sets}</b><span>Sets</span></div>
@@ -498,8 +507,8 @@ function viewCalendar() {
   for (let d = 1; d <= daysIn; d++) {
     const ds = `${y}-${pad(m + 1)}-${pad(d)}`;
     const on = !!byDate[ds];
-    const missed = !on && ds < today && ds >= firstDay;
-    cells += `<button class="cell ${on ? 'on' : ''} ${ds === today ? 'today' : ''} ${ds > today ? 'future' : ''} ${missed ? 'missed' : ''} ${ui.calSel === ds ? 'sel' : ''}" data-a="calDay" data-d="${ds}" style="--d:${d}">${d}</button>`;
+    const missed = !on && ds < today && ds >= firstDay && !!SC.trainKey(ds);
+    cells += `<button class="cell ${!on && !SC.trainKey(ds) ? 'rest' : ''} ${on ? 'on' : ''} ${ds === today ? 'today' : ''} ${ds > today ? 'future' : ''} ${missed ? 'missed' : ''} ${ui.calSel === ds ? 'sel' : ''}" data-a="calDay" data-d="${ds}" style="--d:${d}">${d}</button>`;
   }
   const sel = ui.calSel && byDate[ui.calSel];
   const recent = S.workouts.slice(-15).reverse();
@@ -522,7 +531,7 @@ function viewCalendar() {
 }
 function histItem(w) {
   const mins = Math.round((w.end - w.start) / 60000);
-  return `<div class="hist-item"><div class="top"><b>${DAYS[w.day].name}</b><span class="small muted">${parseD(w.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} · ${mins} min</span></div>
+  return `<div class="hist-item"><div class="top"><b>${(DAYS[w.day] || { name: 'Workout' }).name}</b><span class="small muted">${parseD(w.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} · ${mins} min</span></div>
     ${w.entries.filter((e) => e.kind !== 'warm').map((e) => `<div class="r"><span>${esc(EX[e.ex].name)}</span><span>${setsText(e.ex, e.sets)}</span></div>`).join('')}
     ${w.levelUps?.length || w.prs?.length ? `<div class="small" style="margin-top:6px;color:#7d9cf5">${[w.levelUps?.length ? `${w.levelUps.length} level up` : '', w.prs?.length ? `${w.prs.length} record${w.prs.length > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}</div>` : ''}</div>`;
 }
@@ -595,16 +604,8 @@ function viewProgress() {
   if (!usedEx.includes(ui.progEx) && usedEx.length) ui.progEx = usedEx[0];
   const exPts = S.workouts.map((w) => { const e = w.entries.find((x) => x.ex === ui.progEx); return e && e.sets.length ? [w.date, Math.max(...e.sets)] : null; }).filter(Boolean);
   const g = ui.treeGroup || 'Pull';
-  const total = Object.values(TRACKS).reduce((a, t) => a + t.levels.length, 0);
-  const done = Object.entries(TRACKS).reduce((a, [k]) => a + S.levels[k], 0);
   return `<header class="page-head"><div class="over">Strength</div><h1>Progress</h1></header>
   <section>
-    <div class="sec-head"><h3>Skill tree</h3><span class="small muted num">${done} of ${total} completed</span></div>
-    <div class="seg">${['Pull', 'Push', 'Core'].map((x) => `<button class="${x === g ? 'on' : ''}" data-a="treeGroup" data-g="${x}">${x}</button>`).join('')}</div>
-    <div class="tree-wrap">${skillTree(g)}</div>
-    <p class="small muted center" style="margin:4px 0 0">Hit every set and rate it Good or Easy for 2–3 sessions in a row to level up. Tap a skill for details.</p>
-  </section>
-  <section class="sec">
     <div class="sec-head"><h3>Max-rep tests</h3><span class="small ${due <= 0 ? '' : 'muted'}" style="${due <= 0 ? 'color:#7d9cf5;font-weight:600' : ''}">${due <= 0 ? 'Test due' : `Next in ${due} days`}</span></div>
     <div class="panel pad">
       ${lineChart(TESTS.map((t) => ({ color: t.color, pts: tests.filter((x) => x[t.key] != null).map((x) => [x.date, x[t.key]]) })))}
@@ -670,9 +671,6 @@ function viewSettings() {
     <div class="group">${numRow('restMain', 'Main lifts')}${numRow('restAcc', 'Accessories')}${numRow('restWarm', 'Warm-up')}
       <div class="row"><span>Sound when rest ends</span>${sw('sound')}</div>
       <div class="row"><span>Keep screen on</span>${sw('wake')}</div></div>
-  </section>
-  <section class="sec"><div class="sec-head"><h3>Skill levels</h3></div>
-    <div class="group">${Object.entries(TRACKS).map(([k, t]) => `<div class="row"><span>${esc(t.name)}</span><select data-level="${k}">${t.levels.map((L, i) => `<option value="${i}" ${S.levels[k] === i ? 'selected' : ''}>Lv ${i + 1} · ${esc(EX[L.ex].short || EX[L.ex].name)} ${targetText(L)}</option>`).join('')}</select></div>`).join('')}</div>
   </section>
   <section class="sec"><div class="sec-head"><h3>Data</h3></div>
     <p class="small muted" style="margin:0 0 12px">Everything is stored only on this phone. Export a backup now and then.</p>
@@ -867,11 +865,10 @@ function finishWorkout() {
   const w = { id: `w${A.start}`, date: dstr(new Date(A.start)), day: A.day, start: A.start, end: Date.now(), entries, levelUps, prs };
   S.workouts.push(w);
   S.workouts.sort((a, b) => a.start - b.start);
-  S.active = null; S.nextDay = null;
+  S.active = null; S.override = null;
   save();
   keepAwake(false);
   ui.tab = 'today';
-  if (checkItems(w).length) { S.pendingCheckin = w.id; save(); ui.checkin = w.id; ui.feel = {}; render(); window.scrollTo(0, 0); return; }
   ui.summary = w.id;
   beep(2, 1046); buzz([120, 80, 120, 80, 300]);
   render();
@@ -902,7 +899,7 @@ const actions = {
   tab: async (t) => { ui.tab = t.dataset.t; ui.calSel = null; if (ui.tab === 'settings') await refreshPush(); render(); window.scrollTo(0, 0); },
   start: startWorkout,
   resume: () => { unlockAudio(); ui.tab = 'workout'; keepAwake(true); render(); },
-  switchDay: () => { S.nextDay = other(nextDayKey()); save(); render(); },
+  switchDay: () => { S.override = { date: dstr(), day: cycleDay(nextDayKey()) }; save(); render(); },
   exinfo: (t) => { ui.modal = { type: 'ex', ex: t.dataset.ex }; render(); },
   enablePush: async () => {
     try {
@@ -1059,7 +1056,7 @@ setInterval(() => {
 
 /* ---------- boot ---------- */
 if (S.active) ui.tab = 'workout';
-else if (S.pendingCheckin) ui.checkin = S.pendingCheckin;
+S.pendingCheckin = null; // check-ins and leveling are switched off
 if (loadFailed) setTimeout(() => toast('Saved data could not be read. A copy was kept.'), 500);
 render();
 mirror();
